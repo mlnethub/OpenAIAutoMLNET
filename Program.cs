@@ -1,14 +1,20 @@
 ﻿// Add using statements
-using Microsoft.ML;
-using Microsoft.ML.Data;
-using Microsoft.ML.AutoML;
 using Azure.AI.OpenAI;
+using Microsoft.ML;
+using Microsoft.ML.AutoML;
+using Microsoft.ML.Data;
+using OpenAI.Embeddings;
+using System.ClientModel;
 
 // Initialize Azure OpenAI client
-var endpoint = new Uri(Environment.GetEnvironmentVariable("OPENAI_ENDPOINT"));
-var key = new Azure.AzureKeyCredential(Environment.GetEnvironmentVariable("OPENAI_KEY")); 
-var deploymentId = Environment.GetEnvironmentVariable("OPENAI_DEPLOYMENT");
-var client = new OpenAIClient(endpoint, key);
+var endpoint = new Uri(Environment.GetEnvironmentVariable("OPENAI_ENDPOINT") ??
+    throw new ArgumentException("OPENAI_ENDPOINT environment variable must be set"));
+var key = new ApiKeyCredential(Environment.GetEnvironmentVariable("OPENAI_KEY")
+    ?? throw new ArgumentException("OPENAI_KEY environment variable must be set"));
+var deploymentName = Environment.GetEnvironmentVariable("OPENAI_DEPLOYMENT") ??
+    throw new ArgumentException("OPENAI_DEPLOYMENT environment variable must be set");
+
+AzureOpenAIClient azureClient = new(endpoint, key);
 
 // Initialize MLContext
 var ctx = new MLContext();
@@ -22,7 +28,7 @@ var textLoader = ctx.Data.CreateTextLoader(inferResults.TextLoaderOptions);
 var data = textLoader.Load("data/Reviews.csv");
 
 // Drop columns
-var dropOperation = ctx.Transforms.DropColumns(new [] {"Id", "ProductId", "UserId","ProfileName", "HelpfulnessNumerator", "HelpfulnessDenominator"});
+var dropOperation = ctx.Transforms.DropColumns([ "Id", "ProductId", "UserId","ProfileName", "HelpfulnessNumerator", "HelpfulnessDenominator"]);
 var droppedColsDv = dropOperation.Fit(data).Transform(data);
 
 // Get most recent reviews (lower bound is unix timestamp for Jan 1, 2012)
@@ -34,17 +40,15 @@ var shuffledData = ctx.Data.ShuffleRows(mostRecentDv);
 // Create a subset of 500 rows
 var dataSubset = ctx.Data.TakeRows(shuffledData, 500);
 
+EmbeddingClient embeddingClient = azureClient.GetEmbeddingClient(deploymentName);
+
 // Custom transform to get OpenAI embeddings
-var getEmbedding = (EmbeddingInput input, EmbeddingOutput output) => 
+var getEmbedding = (EmbeddingInput input, EmbeddingOutput output) =>
 {
-    // Initialize embedding options using text from PreembedText column
-    var embeddingOptions = new EmbeddingsOptions(input.PreembedText);
+    OpenAIEmbedding embedding = embeddingClient.GenerateEmbedding(input.PreembedText);
 
-    // Get embeddings of PreembedText column
-    Embeddings embeddingResult = client.GetEmbeddings(deploymentId, embeddingOptions);
-
-    // Store embeddings in Embeddings column
-    output.Embeddings = embeddingResult.Data[0].Embedding.ToArray();
+    // Convert to float[]
+    output.Embeddings = embedding.ToFloats().ToArray();
 };
 
 // Prepare data
@@ -99,14 +103,14 @@ Console.WriteLine($"Test Set MAE: {testEvaluationMetrics.MeanAbsoluteError}");
 
 public class EmbeddingInput
 {
-    public string PreembedText { get; set; }
+    public string PreembedText { get; set; } = string.Empty;
 
 }
 
 public class EmbeddingOutput
 {
-    public string PreembedText { get; set; }
-    
-    [VectorType(4096)]
-    public float[] Embeddings { get; set; }
+    public string PreembedText { get; set; } = string.Empty;
+
+    [VectorType(1536)]
+    public float[] Embeddings { get; set; } = [];
 }

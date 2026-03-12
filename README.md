@@ -15,19 +15,22 @@ Id | ProductId | UserId | ProfileName | HelpfulnessNumerator | HelpfulnessDenomi
 
 ## Prerequisites
 
-- [.NET 7 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/7.0)
-- [Azure Subscription](aka.ms/free)
-- [Azure OpenAI Service](https://learn.microsoft.com/azure/cognitive-services/openai/how-to/create-resource?pivots=web-portal)
-    - Open AI Model Deployed (**text-similarity-curie-001**).
+- [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
+- [Azure Subscription](https://azure.microsoft.com/en-gb/pricing/purchase-options/azure-account)
+- [Azure OpenAI Service](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/create-resource)
+    - Open AI Model Deployed (**text-embedding-3-small**).
 
 ## Instructions
 
 1. Download the [dataset](https://www.kaggle.com/datasets/snap/amazon-fine-food-reviews?resource=download)
-1. Unzip the dataset and save the *Reviews.csv* file to to the *data* directory.
+1. Unzip the dataset and save the *Reviews.csv* file to the *data* directory.
 1. Set the following environment variables using information from your Azure Open AI service resource:
-    - **OPENAI_ENDPOINT** - Azure OpenAI service endpoint.
+    - **OPENAI_ENDPOINT** - Azure OpenAI service endpoint that adheres to the `https://<resource-name>.openai.azure.com/` format.
     - **OPENAI_KEY** - Azure OpenAI service access key.
-    - **OPENAI_DEPLOYMENT** - The name of the model deployment.
+    - **OPENAI_DEPLOYMENT** - The name of the model deployment, i.e., the Azure deployment you created for the embedding model, **not** the model ID string.
+1. Adjust the `VectorType` size if necessary on the `Embeddings` property of the `EmbeddingOutput` class:
+    - If you deploy text-embedding-3-small, set `[VectorType(1536)]`.
+    - If you deploy text-embedding-3-large, set `[VectorType(3072)]`.
 1. Build the project
 
     ```dotnetcli
