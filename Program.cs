@@ -16,6 +16,12 @@ var deploymentName = Environment.GetEnvironmentVariable("OPENAI_DEPLOYMENT") ??
 
 AzureOpenAIClient azureClient = new(endpoint, key);
 
+// Placeholder used when a review has no usable text, the embeddings service rejects empty input
+const string EmptyTextPlaceholder = "[no text]";
+
+// Default number of inputs sent per embeddings request
+const int DefaultEmbeddingBatchSize = 64;
+
 // Initialize MLContext
 var ctx = new MLContext();
 
@@ -42,28 +48,37 @@ var dataSubset = ctx.Data.TakeRows(shuffledData, 500);
 
 EmbeddingClient embeddingClient = azureClient.GetEmbeddingClient(deploymentName);
 
-// Custom transform to get OpenAI embeddings
-var getEmbedding = (EmbeddingInput input, EmbeddingOutput output) =>
-{
-    OpenAIEmbedding embedding = embeddingClient.GenerateEmbedding(input.PreembedText);
-
-    // Convert to float[]
-    output.Embeddings = embedding.ToFloats().ToArray();
-};
+// Number of inputs sent per embeddings request. Increase for higher throughput,
+// lower it if you hit request size or rate limits.
+var batchSize = int.TryParse(Environment.GetEnvironmentVariable("EMBEDDING_BATCH_SIZE"), out var configuredBatchSize) && configuredBatchSize > 0
+    ? configuredBatchSize
+    : DefaultEmbeddingBatchSize;
 
 // Prepare data
-var dataPrepPipeline = 
+var textPrepPipeline =
     ctx.Transforms.CopyColumns("Label","Score") // Create column called label
     .Append(ctx.Transforms.DropColumns("Score")) // Drop original Score column
     .Append(ctx.Transforms.Expression(
         outputColumnName: "PreembedText",
         expression: "(summary,text) => left(concat(summary,text), 4096)",
-        inputColumnNames: new []{"Summary", "Text"})) // Concatenate summary and text columns and take first 4096 elements
-    .Append(ctx.Transforms.CustomMapping(getEmbedding, "GetEmbedding")); // Get OpenAI embeddings
+        inputColumnNames: new []{"Summary", "Text"})); // Concatenate summary and text columns and take first 4096 elements
 
-// Apply preprocessing transforms
-var preprocessedData = 
-    dataPrepPipeline.Fit(dataSubset).Transform(dataSubset);
+// Apply text preprocessing so we know exactly which text gets embedded
+var textPreppedData =
+    textPrepPipeline.Fit(dataSubset).Transform(dataSubset);
+
+// Get OpenAI embeddings in batches, one API call per batch instead of one per review
+var embeddings = await GetEmbeddingsAsync(embeddingClient, textPreppedData.GetColumn<string>("PreembedText"), batchSize);
+
+// Custom transform to attach the pre-computed embeddings to the data
+var getEmbedding = (EmbeddingInput input, EmbeddingOutput output) =>
+{
+    output.Embeddings = embeddings[NormalizeText(input.PreembedText)];
+};
+
+// Apply embedding transform
+var preprocessedData =
+    ctx.Transforms.CustomMapping(getEmbedding, "GetEmbedding").Fit(textPreppedData).Transform(textPreppedData);
 
 // Split data into train (400 reviews) / test (100 reviews) sets
 var trainTestData = ctx.Data.TrainTestSplit(preprocessedData, testFraction: 0.2);
@@ -101,6 +116,55 @@ var testEvaluationMetrics = ctx.Regression.Evaluate(predictions);
 // Output Mean Absoute Error
 Console.WriteLine($"Test Set MAE: {testEvaluationMetrics.MeanAbsoluteError}");
 
+// Normalizes review text before it is sent to the embeddings service
+static string NormalizeText(string? text) =>
+    string.IsNullOrWhiteSpace(text) ? EmptyTextPlaceholder : text;
+
+// Requests embeddings for a set of texts using batched API calls
+static async Task<Dictionary<string, float[]>> GetEmbeddingsAsync(
+    EmbeddingClient client,
+    IEnumerable<string> texts,
+    int batchSize)
+{
+    // Deduplicate so identical review texts are only embedded once
+    var uniqueTexts = new List<string>();
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var text in texts)
+    {
+        var key = NormalizeText(text);
+        if (seen.Add(key))
+        {
+            uniqueTexts.Add(key);
+        }
+    }
+
+    var embeddings = new Dictionary<string, float[]>(StringComparer.Ordinal);
+    var batchCount = (uniqueTexts.Count + batchSize - 1) / batchSize;
+
+    for (var offset = 0; offset < uniqueTexts.Count; offset += batchSize)
+    {
+        var batch = uniqueTexts.GetRange(offset, Math.Min(batchSize, uniqueTexts.Count - offset));
+        Console.WriteLine($"Embedding batch {offset / batchSize + 1}/{batchCount} ({batch.Count} inputs)...");
+
+        var result = await client.GenerateEmbeddingsAsync(batch);
+
+        // Convert to float[]
+        var index = 0;
+        foreach (var embedding in result.Value)
+        {
+            embeddings[batch[index]] = embedding.ToFloats().ToArray();
+            index++;
+        }
+
+        if (index != batch.Count)
+        {
+            throw new InvalidOperationException($"The embeddings service returned {index} vectors for a batch of {batch.Count} inputs.");
+        }
+    }
+
+    return embeddings;
+}
+
 public class EmbeddingInput
 {
     public string PreembedText { get; set; } = string.Empty;
@@ -109,8 +173,6 @@ public class EmbeddingInput
 
 public class EmbeddingOutput
 {
-    public string PreembedText { get; set; } = string.Empty;
-
     [VectorType(1536)]
     public float[] Embeddings { get; set; } = [];
 }

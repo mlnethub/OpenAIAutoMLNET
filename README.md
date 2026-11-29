@@ -28,6 +28,7 @@ Id | ProductId | UserId | ProfileName | HelpfulnessNumerator | HelpfulnessDenomi
     - **OPENAI_ENDPOINT** - Azure OpenAI service endpoint that adheres to the `https://<resource-name>.openai.azure.com/` format.
     - **OPENAI_KEY** - Azure OpenAI service access key.
     - **OPENAI_DEPLOYMENT** - The name of the model deployment, i.e., the Azure deployment you created for the embedding model, **not** the model ID string.
+    - **EMBEDDING_BATCH_SIZE** - *(optional)* Number of reviews sent to the embeddings endpoint per request. Defaults to `64`. Raise it for higher throughput, or lower it if you hit request size or rate limits.
 1. Adjust the `VectorType` size if necessary on the `Embeddings` property of the `EmbeddingOutput` class:
     - If you deploy text-embedding-3-small, set `[VectorType(1536)]`.
     - If you deploy text-embedding-3-large, set `[VectorType(3072)]`.
@@ -49,3 +50,11 @@ If successful, you should see output similar to the following:
 Trial 0 finished training in 331016ms with pipeline FastForestRegression
 Test Set MAE: 0.40577530734082484
 ```
+
+## Embeddings
+
+Embeddings are requested in batches rather than one review at a time. The 500 review
+subset is reduced to its unique review texts, and those are sent to the embeddings
+endpoint in batches of `EMBEDDING_BATCH_SIZE` inputs per request, so the sample run
+issues 8 requests instead of 500. Each request returns one vector per input, in the
+same order, and the vectors are attached back to their reviews before training.
